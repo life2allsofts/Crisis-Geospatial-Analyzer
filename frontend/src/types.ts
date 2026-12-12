@@ -88,11 +88,18 @@ export interface AiRiskResponse {
 
 export type RiskAnalysisAiResponse = AiRiskResponse;
 
+export interface AiServiceError {
+  code: string;
+  status?: number;
+  message: string;
+}
+
 export interface AnalyzeApiResponse {
   success: boolean;
   isInGhana: boolean;
   analysis: GeospatialStats;
-  ai: AiRiskResponse;
+  ai: AiRiskResponse | null;
+  aiError?: AiServiceError | null;
   timestamp: string;
 }
 

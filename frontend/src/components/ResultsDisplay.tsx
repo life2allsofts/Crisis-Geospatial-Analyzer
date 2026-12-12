@@ -14,7 +14,7 @@ import {
   Compass,
   ArrowLeft
 } from "lucide-react";
-import { GeospatialStats, RiskAnalysisAiResponse } from "../types";
+import { GeospatialStats, RiskAnalysisAiResponse, AiServiceError } from "../types";
 import SafeHavens from "./SafeHavens";
 import TimelineChart from "./TimelineChart";
 import EscapeRoute from "./EscapeRoute";
@@ -24,6 +24,8 @@ import { generateDisasterBulletinPdf } from "../utils/pdfGenerator";
 interface ResultsDisplayProps {
   stats: GeospatialStats | null;
   aiData: RiskAnalysisAiResponse | null;
+  aiError?: AiServiceError | null;
+  onRetryAnalysis?: () => void;
   isLoading: boolean;
   tc: any;
   riskStyle: any;
@@ -42,6 +44,8 @@ interface ResultsDisplayProps {
 export default function ResultsDisplay({
   stats,
   aiData,
+  aiError,
+  onRetryAnalysis,
   isLoading,
   tc,
   riskStyle,
@@ -641,6 +645,26 @@ export default function ResultsDisplay({
                       <p className="text-slate-300 leading-relaxed text-sm font-sans">{aiData.reasoning}</p>
                     </div>
                   </div>
+                ) : aiError ? (
+                  <div className="p-5 rounded-xl border border-amber-500/40 bg-amber-950/20 text-amber-200 space-y-3">
+                    <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-amber-300">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>AI Risk Report Unavailable ({aiError.code})</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-amber-100/90">
+                      {aiError.message}
+                    </p>
+                    {onRetryAnalysis && (
+                      <button
+                        type="button"
+                        onClick={onRetryAnalysis}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Retry AI Assessment</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="py-16 text-center text-slate-400 italic font-sans">
                     Awaiting geospatial coordinates telemetry to prompt generative LLM analysis layers.
@@ -691,31 +715,52 @@ export default function ResultsDisplay({
               </h3>
               
               <div className="space-y-2.5">
-                {(aiData?.recommendations || [
-                  "Improve drainage network capacity and carry out regular desiltation cycles in low-lying segments.",
-                  "Implement real-time water level meters in nearest stream channels connected to local early warning centers.",
-                  "Strictly enforce building buffer zones bordering natural water courses.",
-                  "Run emergency community evacuation drills aligned with NADMO safe-haven maps."
-                ]).map((rec, index) => (
-                  <div
-                    key={index}
-                    onClick={() => toggleRecommendation(index)}
-                    className={`flex gap-3 p-3 rounded-lg border transition-all cursor-pointer ${
-                      checkedRecommendations[index]
-                        ? "bg-emerald-950/20 border-emerald-500/20 text-slate-300"
-                        : "bg-slate-950/20 border-slate-800 hover:border-slate-700 text-slate-300"
-                    }`}
-                  >
-                    <div className="shrink-0 mt-0.5">
-                      <CheckCircle2
-                        className={`w-4 h-4 transition-all ${
-                          checkedRecommendations[index] ? "text-emerald-400 fill-emerald-950/40" : "text-slate-500"
-                        }`}
-                      />
+                {aiError && !aiData ? (
+                  <div className="p-4 rounded-lg border border-amber-500/40 bg-amber-950/20 text-amber-200 space-y-2.5">
+                    <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-amber-300">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>AI Recommendations Unavailable</span>
                     </div>
-                    <div className="text-[11px] leading-relaxed select-none">{rec}</div>
+                    <p className="text-[11px] leading-relaxed text-amber-100/90">
+                      {aiError.message}
+                    </p>
+                    {onRetryAnalysis && (
+                      <button
+                        type="button"
+                        onClick={onRetryAnalysis}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
+                    )}
                   </div>
-                ))}
+                ) : (aiData?.recommendations || []).length > 0 ? (
+                  (aiData?.recommendations || []).map((rec, index) => (
+                    <div
+                      key={index}
+                      onClick={() => toggleRecommendation(index)}
+                      className={`flex gap-3 p-3 rounded-lg border transition-all cursor-pointer ${
+                        checkedRecommendations[index]
+                          ? "bg-emerald-950/20 border-emerald-500/20 text-slate-300"
+                          : "bg-slate-950/20 border-slate-800 hover:border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      <div className="shrink-0 mt-0.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 transition-all ${
+                            checkedRecommendations[index] ? "text-emerald-400 fill-emerald-950/40" : "text-slate-500"
+                          }`}
+                        />
+                      </div>
+                      <div className="text-[11px] leading-relaxed select-none">{rec}</div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="py-8 text-center text-slate-400 text-xs italic">
+                    Run a geospatial analysis to generate site-specific mitigation steps.
+                  </div>
+                )}
               </div>
             </div>
 

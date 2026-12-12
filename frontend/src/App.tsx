@@ -20,7 +20,8 @@ import {
   AnalyzeApiResponse,
   CLIMATE_SCENARIOS,
   EscapeRouteProfile,
-  MapTileStyle
+  MapTileStyle,
+  AiServiceError
 } from "./types";
 import { 
   MapView, 
@@ -63,6 +64,7 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [stats, setStats] = useState<GeospatialStats | null>(null);
   const [aiData, setAiData] = useState<AiRiskResponse | null>(null);
+  const [aiError, setAiError] = useState<AiServiceError | null>(null);
   const [healthStatus, setHealthStatus] = useState<any>(null);
 
   // Safe Havens Layer Toggle (Crucial: Default to OFF as requested)
@@ -214,7 +216,8 @@ export default function App() {
       const resJson: AnalyzeApiResponse = await response.json();
       if (resJson.success) {
         setStats(resJson.analysis);
-        setAiData(resJson.ai);
+        setAiData(resJson.ai ?? null);
+        setAiError(resJson.aiError ?? null);
       } else {
         throw new Error("Internal error executing algorithm.");
       }
@@ -614,6 +617,8 @@ export default function App() {
             <ResultsDisplay
               stats={stats}
               aiData={aiData}
+              aiError={aiError}
+              onRetryAnalysis={() => handleRunAnalysis(latitude, longitude, bufferRadius, selectedScenarioId)}
               isLoading={isLoading}
               tc={tc}
               riskStyle={riskStyle}

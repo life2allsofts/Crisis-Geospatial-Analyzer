@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { GeospatialAnalysisResult } from "./geospatial.js";
+import { GeospatialAnalysisResult } from "./geospatial";
 
 let aiClient: GoogleGenAI | null = null;
 
@@ -33,32 +33,166 @@ export interface RiskAnalysisAiResponse {
   }[];
 }
 
+export interface AiServiceError {
+  code: string;
+  status?: number;
+  message: string;
+}
+
+export interface AiRiskAssessmentResult {
+  ai: RiskAnalysisAiResponse | null;
+  aiError: AiServiceError | null;
+}
+
+const AI_MODEL = "gemini-4-hydrogen";
+const MAX_CACHE_ENTRIES = 100;
+const assessmentCache = new Map<string, RiskAnalysisAiResponse>();
+
+function buildCacheKey(stats: GeospatialAnalysisResult): string {
+  const scenarioId = stats.selectedScenario?.id || "baseline";
+  return `${stats.latitude.toFixed(4)}|${stats.longitude.toFixed(4)}|${stats.bufferRadiusKm.toFixed(2)}|${scenarioId}`;
+}
+
+function setCachedAssessment(key: string, value: RiskAnalysisAiResponse): void {
+  if (assessmentCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = assessmentCache.keys().next().value;
+    if (oldestKey) {
+      assessmentCache.delete(oldestKey);
+    }
+  }
+  assessmentCache.set(key, value);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface AiClientLike {
+  models: {
+    generateContent: (params: any) => Promise<{ text?: string }>;
+  };
+}
+
+export function clearAiAssessmentCache(): void {
+  assessmentCache.clear();
+}
+
+export function extractApiErrorInfo(error: unknown): { status?: number; code: string; message: string; isDailyQuota: boolean } {
+  const errObj = error as { status?: number; code?: string; message?: string } | undefined;
+  const rawMessage = errObj?.message || String(error || "");
+  let status = typeof errObj?.status === "number" ? errObj.status : undefined;
+  let apiStatusCode = errObj?.code || "";
+
+  // Parse JSON payload embedded in SDK ApiError messages when present
+  const jsonStart = rawMessage.indexOf("{");
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(rawMessage.slice(jsonStart));
+      if (parsed?.error) {
+        status = status ?? parsed.error.code;
+        apiStatusCode = parsed.error.status || apiStatusCode;
+      }
+    } catch {
+      // Ignore parse failures and rely on string matching below
+    }
+  }
+
+  const lower = rawMessage.toLowerCase();
+  const isDailyQuota =
+    lower.includes("perday") ||
+    lower.includes("per day") ||
+    lower.includes("requestsperday") ||
+    lower.includes("retrydelay");
+
+  if (lower.includes("gemini_api_key environment variable is required")) {
+    return {
+      status: 400,
+      code: "MISSING_API_KEY",
+      message: "Gemini API key is not configured. Please check or set your API key in the Settings > Secrets panel.",
+      isDailyQuota: false,
+    };
+  }
+
+  if (status === 403 || apiStatusCode === "PERMISSION_DENIED" || lower.includes("api_key_invalid") || (status === 400 && lower.includes("api key"))) {
+    return {
+      status: status ?? 403,
+      code: "API_KEY_INVALID",
+      message: "Gemini API key is invalid or unauthorized. Please verify your API key in the Settings > Secrets panel.",
+      isDailyQuota: false,
+    };
+  }
+
+  if (status === 429 || apiStatusCode === "RESOURCE_EXHAUSTED" || lower.includes("resource_exhausted") || lower.includes("quota")) {
+    return {
+      status: 429,
+      code: "RESOURCE_EXHAUSTED",
+      message: "Gemini API quota exceeded (429). Upgrading to a paid tier increases your quota—you can select a billing-enabled API key in the Settings > Secrets panel.",
+      isDailyQuota,
+    };
+  }
+
+  if (status === 404 || apiStatusCode === "NOT_FOUND") {
+    return {
+      status: 404,
+      code: "MODEL_NOT_FOUND",
+      message: `Requested Gemini model (${AI_MODEL}) was not found or is currently unavailable.`,
+      isDailyQuota: false,
+    };
+  }
+
+  return {
+    status,
+    code: apiStatusCode || "GEMINI_API_ERROR",
+    message: "Unable to generate AI risk assessment right now. Please try again shortly.",
+    isDailyQuota: false,
+  };
+}
+
 export async function generateAiRiskAssessment(
-  stats: GeospatialAnalysisResult
-): Promise<RiskAnalysisAiResponse> {
+  stats: GeospatialAnalysisResult,
+  clientOverride?: AiClientLike
+): Promise<AiRiskAssessmentResult> {
+  const cacheKey = buildCacheKey(stats);
+  const cached = assessmentCache.get(cacheKey);
+  if (cached) {
+    return { ai: cached, aiError: null };
+  }
+
+  let ai: AiClientLike;
   try {
-    const ai = getAiClient();
+    ai = clientOverride ?? getAiClient();
+  } catch (error) {
+    const info = extractApiErrorInfo(error);
+    return {
+      ai: null,
+      aiError: {
+        code: info.code,
+        status: info.status,
+        message: info.message,
+      },
+    };
+  }
 
-    const locationDesc = stats.nearestFloodZone
-      ? `This area is located ${stats.distanceToNearestZoneKm.toFixed(
-          2
-        )} km from the specified flood plane "${stats.nearestFloodZone.name}" in the ${
-          stats.nearestFloodZone.region
-        }. Historical context of this zone: ${
-          stats.nearestFloodZone.historicalContext
-        }. vulnerability Details: ${stats.nearestFloodZone.description}`
-      : `This point resides in a general geographic sector with standard catchment properties.`;
+  const locationDesc = stats.nearestFloodZone
+    ? `This area is located ${stats.distanceToNearestZoneKm.toFixed(
+        2
+      )} km from the specified flood plane "${stats.nearestFloodZone.name}" in the ${
+        stats.nearestFloodZone.region
+      }. Historical context of this zone: ${
+        stats.nearestFloodZone.historicalContext
+      }. vulnerability Details: ${stats.nearestFloodZone.description}`
+    : `This point resides in a general geographic sector with standard catchment properties.`;
 
-    const activeScenarioDesc = stats.selectedScenario 
-      ? `Active Simulated Climate Scenario: "${stats.selectedScenario.name}"
+  const activeScenarioDesc = stats.selectedScenario
+    ? `Active Simulated Climate Scenario: "${stats.selectedScenario.name}"
 - Scenario Impact: ${stats.selectedScenario.description}
 - Rainfall Intensity Multiplier: ${stats.selectedScenario.rainfallFactor}x
 - Flood Buffer Radius Multiplier: ${stats.selectedScenario.radiusMultiplier}x
 - Projected Human Displacement Coefficient: ${stats.selectedScenario.displacementCoef}x
 - Estimated Displaced Residents: ${stats.estimatedDisplacedPeople || 0} residents`
-      : `Active Simulated Climate Scenario: Standard Baseline (1.0x standard factors)`;
+    : `Active Simulated Climate Scenario: Standard Baseline (1.0x standard factors)`;
 
-    const prompt = `You are a Geospatial Intelligence & Crisis Response Specialist specializing in Ghanaian hydrology, working for the Ghana Hydrological Authority and NADMO.
+  const prompt = `You are a Geospatial Intelligence & Crisis Response Specialist specializing in Ghanaian hydrology, working for the Ghana Hydrological Authority and NADMO.
 Your task is to review a computed geospatial analysis package for a specific location in Ghana and provide a precise, highly professional, RAG-style structured Risk Assessment.
 
 Computed Statistics for Coordinates (Lat: ${stats.latitude}, Lng: ${stats.longitude}):
@@ -91,144 +225,79 @@ Instructions:
 
 Return the result STRICTLY as a JSON object with the requested properties or schema.`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: {
-              type: Type.STRING,
-              description: "A professional 2-3 sentence overview of the location's risk profile.",
-            },
-            reasoning: {
-              type: Type.STRING,
-              description: "Detailed, authoritative analysis linking coordinates, calculated statistics, terrain properties, elevation, slope, and Ghana-specific historical flood events.",
-            },
-            recommendations: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: "Specific flood mitigation or disaster planning recommendations adjusted for local population density, structural assets, and terrain slope.",
-            },
-            citations: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  name: { type: Type.STRING },
-                  dataset: { type: Type.STRING },
-                  attribution: { type: Type.STRING },
-                  link: { type: Type.STRING },
+  const maxAttempts = 3;
+  let lastErrorInfo: ReturnType<typeof extractApiErrorInfo> | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: AI_MODEL,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description: "A professional 2-3 sentence overview of the location's risk profile.",
+              },
+              reasoning: {
+                type: Type.STRING,
+                description: "Detailed, authoritative analysis linking coordinates, calculated statistics, terrain properties, elevation, slope, and Ghana-specific historical flood events.",
+              },
+              recommendations: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "Specific flood mitigation or disaster planning recommendations adjusted for local population density, structural assets, and terrain slope.",
+              },
+              citations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    dataset: { type: Type.STRING },
+                    attribution: { type: Type.STRING },
+                    link: { type: Type.STRING },
+                  },
+                  required: ["name", "dataset", "attribution"],
                 },
-                required: ["name", "dataset", "attribution"],
               },
             },
+            required: ["summary", "reasoning", "recommendations", "citations"],
           },
-          required: ["summary", "reasoning", "recommendations", "citations"],
         },
-      },
-    });
+      });
 
-    const parsedResponse = JSON.parse(response.text || "{}");
-    return parsedResponse as RiskAnalysisAiResponse;
-  } catch (error) {
-    console.warn("LLM API generation warning (falling back to local geospatial engine):", error);
-    // Graceful fallback response which looks complete and high-quality in case of missing keys
-    return {
-      summary: `Computed flood hazard profile for coordinates (${stats.latitude}, ${stats.longitude}) evaluated as ${stats.evaluatedSeverity} with local terrain elevation at ${stats.elevationProfile.pointElevation}m ASL and a slope of ${stats.elevationProfile.slopePercent}%.`,
-      reasoning: `Geospatial analysis confirms exposure of physical elements within the ${stats.bufferRadiusKm.toFixed(1)}km buffer. Terrain elevation ranges from ${stats.elevationProfile.minElevation}m to ${stats.elevationProfile.maxElevation}m, with a local slope of ${stats.elevationProfile.slopePercent}% heading ${stats.elevationProfile.aspectDirection}. Population density was evaluated as ${stats.estimatedPopulationDensity} people/km² leading to ${stats.estimatedPeopleExposed} residents potentially exposed. Nearby infrastructure incorporates ${stats.estimatedBuildingsExposed} structural buildings and ${stats.estimatedRoadsExposedKm}km of vehicular roadways, demanding strategic hydrological observation.`,
-      recommendations: [
-        stats.elevationProfile.slopePercent > 8 
-          ? "Construct runoff detention bunds and soil-stabilizing vegetation layers to decelerate fast gravity-driven runoffs on steep slopes."
-          : "Enforce elevated plinth foundations (minimum 1.5m above ground level) for any future structural developments in this flat, low-lying basin.",
-        "Improve drainage network capacity and carry out regular desiltation cycles in low-lying segments.",
-        "Implement real-time water level meters in nearest stream channels connected to local early warning centers.",
-        "Strictly enforce building buffer zones bordering natural water courses.",
-        "Run emergency community evacuation drills aligned with NADMO safe-haven maps."
-      ],
-      citations: [
-        {
-          name: "Ghana Hydrological Authority",
-          dataset: "National Flood Vulnerability Mapping (2024)",
-          attribution: "Ghana Hydrological Authority, Government of Ghana",
-          link: "https://www.hydrological.gov.gh/"
-        },
-        {
-          name: "WorldPop",
-          dataset: "Ghana Population Density Grid (100m resolution, 2023)",
-          attribution: "WorldPop Project, University of Southampton",
-          link: "https://www.worldpop.org/"
-        }
-      ]
-    };
-  }
-}
+      const parsedResponse = JSON.parse((response.text ?? "{}").trim()) as RiskAnalysisAiResponse;
+      setCachedAssessment(cacheKey, parsedResponse);
+      return { ai: parsedResponse, aiError: null };
+    } catch (error) {
+      lastErrorInfo = extractApiErrorInfo(error);
 
-// ============================================
-// WRAPPER FUNCTION FOR TESTS AND API ROUTES
-// ============================================
+      const isTransient =
+        !lastErrorInfo.isDailyQuota &&
+        (lastErrorInfo.status === 429 ||
+          lastErrorInfo.status === 500 ||
+          lastErrorInfo.status === 503 ||
+          lastErrorInfo.code === "GEMINI_API_ERROR");
 
-/**
- * Wrapper function that matches the expected API for tests and routes
- * Converts the simplified analysis context to the AI assessment
- */
-export async function generateReasoning(context: any): Promise<string> {
-  try {
-    // Convert the simplified context to a GeospatialAnalysisResult
-    const stats: GeospatialAnalysisResult = {
-      latitude: context.coordinates?.lat || context.latitude || 0,
-      longitude: context.coordinates?.lon || context.longitude || 0,
-      bufferRadiusKm: context.bufferRadiusKm || 2.0,
-      nearestFloodZone: context.floodZone ? {
-        id: context.floodZoneId || 'unknown',
-        name: context.floodZone,
-        region: context.region || 'Unknown Region',
-        coordinates: { lat: context.latitude || 0, lng: context.longitude || 0 },
-        radiusKm: context.distanceToRisk || 1.0,
-        severity: context.floodRisk || 'LOW',
-        description: context.riskFactors?.join(', ') || 'No description available',
-        historicalContext: context.historicalContext?.join(' ') || 'No historical context available',
-        source: 'Ghana Hydrological Services Department'
-      } : null,
-      distanceToNearestZoneKm: context.distanceToRisk || 999,
-      isInsideZone: context.floodRisk !== 'LOW' && context.floodRisk !== 'MEDIUM',
-      estimatedPopulationDensity: Math.round((context.populationExposed || 1000) / (Math.PI * Math.pow(2, 2))),
-      estimatedPeopleExposed: context.populationExposed || 1000,
-      estimatedBuildingsExposed: context.buildingsAffected || 100,
-      estimatedRoadsExposedKm: 5.0,
-      evaluatedSeverity: context.floodRisk || 'LOW',
-      riskFactors: context.riskFactors || ['Standard risk assessment'],
-      selectedScenario: context.selectedScenario || undefined,
-      estimatedDisplacedPeople: context.estimatedDisplacedPeople || 0,
-      elevationProfile: context.elevationProfile || {
-        pointElevation: 15,
-        slope: 2.5,
-        slopePercent: 4.4,
-        aspect: 180,
-        aspectDirection: 'South',
-        minElevation: 10,
-        maxElevation: 20,
-        meanElevation: 15,
-        profilePoints: []
+      if (isTransient && attempt < maxAttempts) {
+        const delayMs = 600 * Math.pow(2, attempt - 1);
+        await sleep(delayMs);
+        continue;
       }
-    };
-
-    // Call the AI assessment
-    const result = await generateAiRiskAssessment(stats);
-
-    // Return formatted reasoning string
-    return `${result.summary}\n\nScientific Justification & Local Dynamics\n${result.reasoning}\n\nHydrological Action Recommendations\n${result.recommendations.map((r, i) => `${i+1}. ${r}`).join('\n')}\n\nScientific Data Sources & Attribution\n${result.citations.map(c => `• ${c.name}: ${c.dataset} (${c.attribution})`).join('\n')}`;
-  } catch (error) {
-    console.error('Reasoning generation failed:', error);
-    // Return fallback reasoning
-    return `⚠️ Risk Assessment Summary\n\nRisk Level: ${context.floodRisk || 'UNKNOWN'}\n\nRecommendations:\n1. Monitor environmental conditions\n2. Implement flood mitigation measures\n3. Coordinate with Ghana Hydrological Services for updated data\n\nSources: Ghana Hydrological Services (2023), WorldPop (2023)`;
+      break;
+    }
   }
+
+  return {
+    ai: null,
+    aiError: {
+      code: lastErrorInfo?.code || "GEMINI_API_ERROR",
+      status: lastErrorInfo?.status,
+      message: lastErrorInfo?.message || "Unable to generate AI risk assessment right now. Please try again shortly.",
+    },
+  };
 }
-
-// ============================================
-// RE-EXPORT FOR CONVENIENCE
-// ============================================
-
-export type { GeospatialAnalysisResult } from './geospatial.js';

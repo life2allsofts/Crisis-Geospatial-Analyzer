@@ -1,10 +1,11 @@
-import { GeospatialStats, RiskAnalysisAiResponse, EscapeRouteProfile } from "../types";
+import { GeospatialStats, RiskAnalysisAiResponse, EscapeRouteProfile, AiServiceError } from "../types";
 
 export interface AnalysisApiResponse {
   success: boolean;
   isInGhana: boolean;
   analysis: GeospatialStats;
-  ai: RiskAnalysisAiResponse;
+  ai: RiskAnalysisAiResponse | null;
+  aiError?: AiServiceError | null;
   timestamp: string;
 }
 

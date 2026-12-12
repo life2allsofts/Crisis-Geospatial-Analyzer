@@ -58,14 +58,15 @@ apiRouter.post("/analyze", async (req: Request, res: Response) => {
     // Execute core geospatial analytics with the chosen climate scenario
     const geoAnalysis = performGeospatialAnalysis(lat, lng, radiusMeters, scenarioId);
 
-    // Call RAG LLM summary logic (includes fallback in case of missing keys)
-    const aiAssessment = await generateAiRiskAssessment(geoAnalysis);
+    // Call RAG LLM summary logic and propagate any upstream API error cleanly
+    const { ai, aiError } = await generateAiRiskAssessment(geoAnalysis);
 
     res.json({
       success: true,
       isInGhana: isInsideGhanaBounds,
       analysis: geoAnalysis,
-      ai: aiAssessment,
+      ai,
+      aiError,
       timestamp: new Date().toISOString()
     });
   } catch (error: any) {
