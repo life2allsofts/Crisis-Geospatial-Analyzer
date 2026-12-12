@@ -83,8 +83,8 @@ export default function App() {
   // Floating Interactive User Guide state
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
 
-  // Map Tile Style State (Dark, Satellite, Streets, Light)
-  const [mapStyle, setMapStyle] = useState<MapTileStyle>("dark");
+  // Map Tile Style State (Streets / OpenStreetMap default, Topo, Satellite, Dark)
+  const [mapStyle, setMapStyle] = useState<MapTileStyle>("streets");
 
   // Active screen layout state: "map" | "metrics" | "ai_report" | "action_plan" | "safe_havens" | "escape_route" | "historical_timeline"
   const [activeScreen, setActiveScreen] = useState<string>("map");

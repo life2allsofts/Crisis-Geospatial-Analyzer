@@ -11,10 +11,10 @@ import {
 import { GHANA_PRESETS, CLIMATE_SCENARIOS, LocationPreset, MapTileStyle } from "../types";
 
 export const MAP_STYLES = [
-  { id: "dark" as MapTileStyle, label: "Dark Map", icon: "🌙", desc: "Carto Dark Matter" },
+  { id: "streets" as MapTileStyle, label: "OpenStreetMap", icon: "🗺️", desc: "Standard Street Map" },
+  { id: "topo" as MapTileStyle, label: "Topo Map", icon: "⛰️", desc: "OpenTopoMap Contours" },
   { id: "satellite" as MapTileStyle, label: "Satellite", icon: "🛰️", desc: "ESRI World Imagery" },
-  { id: "streets" as MapTileStyle, label: "Streets", icon: "🗺️", desc: "OpenStreetMap" },
-  { id: "light" as MapTileStyle, label: "Light Map", icon: "☀️", desc: "Carto Positron" }
+  { id: "dark" as MapTileStyle, label: "Dark Map", icon: "🌙", desc: "Carto Dark Matter" }
 ];
 
 interface NavigationMenuBarProps {
@@ -150,7 +150,7 @@ export default function NavigationMenuBar({
                   ? 'border-indigo-500 text-indigo-400 bg-indigo-950/40 ring-1 ring-indigo-500'
                   : `${isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-750' : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900 hover:bg-slate-200'}`
               }`}
-              title="Select Map Layer (Dark, Satellite, Streets, Light)"
+              title="Select Map Layer (OpenStreetMap, Topo, Satellite, Dark)"
             >
               <span>{currentMapStyle.icon}</span>
               <span className="hidden sm:inline font-sans">{currentMapStyle.label.split(" ")[0]}</span>

@@ -35,12 +35,41 @@ const REFERENCE_HAZARDS = [
   { name: "Goaso Tano River Basin", lat: 6.8041, lng: -2.5183, radiusM: 2000, severity: "MEDIUM" }
 ];
 
-// Map tile layer URLs
-const TILE_LAYERS: Record<MapTileStyle, string> = {
-  dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-  light: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-  satellite: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  streets: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+// Map tile layer configuration
+interface TileLayerConfig {
+  url: string;
+  attribution: string;
+  subdomains: string[];
+  maxZoom: number;
+  maxNativeZoom?: number;
+}
+
+const TILE_LAYERS: Record<MapTileStyle, TileLayerConfig> = {
+  streets: {
+    url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    subdomains: ["a", "b", "c"],
+    maxZoom: 19
+  },
+  topo: {
+    url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="http://viewfinderpanoramas.org">SRTM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)',
+    subdomains: ["a", "b", "c"],
+    maxZoom: 19,
+    maxNativeZoom: 17
+  },
+  satellite: {
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    attribution: '&copy; <a href="https://www.esri.com">Esri</a>',
+    subdomains: [],
+    maxZoom: 19
+  },
+  dark: {
+    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    subdomains: ["a", "b", "c", "d"],
+    maxZoom: 19
+  }
 };
 
 export default function MapView({
@@ -52,7 +81,7 @@ export default function MapView({
   activeEscapeRoute,
   showSafeHavens = false,
   onSelectSafeHaven,
-  mapStyle = "dark",
+  mapStyle = "streets",
   onMapStyleChange
 }: MapViewProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -66,6 +95,17 @@ export default function MapView({
   const activeEscapeRouteHazardsRef = useRef<any[]>([]);
   const safeHavenMarkersRef = useRef<any[]>([]);
   const [legendOpen, setLegendOpen] = useState(false);
+
+  const createTileLayer = (L: any, style: MapTileStyle) => {
+    const config = TILE_LAYERS[style] || TILE_LAYERS.streets;
+    return L.tileLayer(config.url, {
+      attribution: config.attribution,
+      maxZoom: config.maxZoom,
+      ...(config.maxNativeZoom ? { maxNativeZoom: config.maxNativeZoom } : {}),
+      subdomains: config.subdomains,
+      zIndex: 1
+    });
+  };
 
   // Function to update map tiles dynamically
   const updateMapTiles = (style: MapTileStyle) => {
@@ -83,19 +123,7 @@ export default function MapView({
     }
 
     // Add new tile layer
-    const tileUrl = TILE_LAYERS[style] || TILE_LAYERS.dark;
-    const attribution = style === "satellite" 
-      ? '&copy; <a href="https://www.esri.com">Esri</a>'
-      : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>';
-
-    const subdomains = style === "satellite" ? [] : (style === "streets" ? ["a", "b", "c"] : ["a", "b", "c", "d"]);
-
-    const newTileLayer = L.tileLayer(tileUrl, {
-      attribution,
-      maxZoom: 19,
-      subdomains,
-      zIndex: 1
-    }).addTo(map);
+    const newTileLayer = createTileLayer(L, style).addTo(map);
 
     if (newTileLayer.bringToBack) {
       newTileLayer.bringToBack();
@@ -125,16 +153,8 @@ export default function MapView({
         scrollWheelZoom: true
       });
 
-      // Default style
-      const subdomains = mapStyle === "satellite" ? [] : (mapStyle === "streets" ? ["a", "b", "c"] : ["a", "b", "c", "d"]);
-      const initialTileLayer = L.tileLayer(TILE_LAYERS[mapStyle], {
-        attribution: mapStyle === "satellite"
-          ? '&copy; <a href="https://www.esri.com">Esri</a>'
-          : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        maxZoom: 19,
-        subdomains,
-        zIndex: 1
-      }).addTo(map);
+      // Default style (OpenStreetMap)
+      const initialTileLayer = createTileLayer(L, mapStyle).addTo(map);
       
       if (initialTileLayer.bringToBack) {
         initialTileLayer.bringToBack();
